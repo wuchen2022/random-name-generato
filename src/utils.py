@@ -7,7 +7,7 @@ import datetime
 import subprocess
 import os
 import sys
-from config import SYSTEM, APP_NAME, CONFIG_DIR, LOG_FILE
+from config import SYSTEM, APP_NAME, CONFIG_DIR, LOG_FILE, _get_project_root
 
 
 def generate_random_str(length=6):
@@ -67,18 +67,12 @@ def open_file(path):
 
 
 def get_icon_path():
-    """获取图标路径（支持打包后的 _MEIPASS）"""
-    base = os.path.dirname(os.path.abspath(__file__))
+    """获取图标路径（支持打包后的 _MEIPASS 和 src/ 子目录结构）"""
+    proj_root = _get_project_root()
     possible_paths = [
-        os.path.join(base, "icon.ico"),
-        os.path.join(base, "icon.png"),
+        os.path.join(proj_root, "assets", "icon.ico"),
+        os.path.join(proj_root, "assets", "icon.png"),
     ]
-    if getattr(sys, 'frozen', False):
-        frozen_base = sys._MEIPASS
-        possible_paths = [
-            os.path.join(frozen_base, "icon.ico"),
-            os.path.join(frozen_base, "icon.png"),
-        ] + possible_paths
     for p in possible_paths:
         if os.path.exists(p):
             return p

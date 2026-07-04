@@ -3,7 +3,7 @@
 
 import tkinter as tk
 import threading
-from config import SYSTEM
+from config import SYSTEM, UI_FONT, UI_FONT_BOLD
 
 
 class TrayIcon:
@@ -103,17 +103,11 @@ class TrayIcon:
                 pass
 
     def notify(self, title, message, timeout=2):
-        """显示通知，支持超时关闭"""
-        if self.icon and hasattr(self.icon, 'notify'):
-            try:
-                self.icon.notify(message, title)
-            except Exception:
-                pass
-        if SYSTEM == "Windows":
-            self.app.root.after(0, lambda: self._show_custom_toast(title, message, timeout))
+        """显示自定义黑色弹窗通知（右下角，自动消失）"""
+        self.app.root.after(0, lambda: self._show_custom_toast(title, message, timeout))
 
     def _show_custom_toast(self, title, message, timeout):
-        """Windows 自定义通知弹窗（右下角，自动消失）"""
+        """跨平台自定义通知弹窗（右下角，自动消失）"""
         try:
             toast = tk.Toplevel()
             toast.overrideredirect(True)
@@ -125,10 +119,10 @@ class TrayIcon:
             inner.pack()
 
             tk.Label(inner, text=title, fg="#ffffff", bg="#2d2d2d",
-                    font=("Microsoft YaHei UI", 9, "bold"),
+                    font=UI_FONT_BOLD,
                     anchor=tk.W).pack(fill=tk.X)
             tk.Label(inner, text=message, fg="#cccccc", bg="#2d2d2d",
-                    font=("Microsoft YaHei UI", 9),
+                    font=UI_FONT,
                     anchor=tk.W).pack(fill=tk.X, pady=(4, 0))
 
             toast.update_idletasks()

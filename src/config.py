@@ -41,7 +41,7 @@ else:  # macOS / Linux
 
 # ── 默认配置 ──────────────────────────────────────────────
 DEFAULT_CONFIG = {
-    "hotkey": "F2",
+    "hotkey": "F3",
     "file_ext": ".txt",
     "mode": "file",
     "stay_on_top": True,
@@ -93,15 +93,64 @@ C = {
     "radius": 6,
 }
 
+# ── 项目根路径 ────────────────────────────────────────────
+import sys as _sys
+
+def _get_project_root():
+    """获取项目根目录（兼容 PyInstaller 打包和 src/ 子目录结构）"""
+    if getattr(_sys, 'frozen', False):
+        return _sys._MEIPASS
+    else:
+        # config.py 位于 src/ 子目录，项目根为其父目录
+        return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 # ── 版本信息 ──────────────────────────────────────────────
-VERSION = "v1.0.0"
+
+def _get_version():
+    """从 version.json 读取版本号（兼容 PyInstaller 打包）"""
+    try:
+        vpath = os.path.join(_get_project_root(), "assets", "version.json")
+        if os.path.exists(vpath):
+            with open(vpath, "r", encoding="utf-8") as f:
+                v = json.load(f)
+            return f"v{v['major']}.{v['minor']}.{v['patch']}"
+    except Exception:
+        pass
+    return "v1.0.0"
+
+VERSION = _get_version()
 COPYRIGHT = "Copyright 2026"
 CONTACT = "1036542915@qq.com"
+CHANGELOG_PATH = os.path.join(_get_project_root(), "CHANGELOG.md")
+
+
+def read_changelog():
+    """读取更新日志内容（兼容 PyInstaller 打包）"""
+    try:
+        if os.path.exists(CHANGELOG_PATH):
+            with open(CHANGELOG_PATH, "r", encoding="utf-8") as f:
+                content = f.read()
+            if content.strip():
+                return content
+            print(f"[WARN] CHANGELOG.md exists but is empty: {CHANGELOG_PATH}")
+        else:
+            print(f"[WARN] CHANGELOG.md not found: {CHANGELOG_PATH}")
+    except Exception as e:
+        print(f"[ERROR] read_changelog failed: {e}, path: {CHANGELOG_PATH}")
+    return "# 更新日志\n\n暂无内容。"
+
+
 ABOUT_LINKS = [
     ("官网", "https://github.com/yourname/random-name-generator", "GitHub"),
     ("反馈", "mailto:1036542915@qq.com", "1036542915@qq.com"),
-    ("更新日志", "https://github.com/yourname/random-name-generator/releases", "Releases"),
+    ("更新日志", CHANGELOG_PATH, "本地查看"),
 ]
+
+
+# 需要强制更新的配置项（旧默认值 -> 新默认值）
+_MIGRATED_DEFAULTS = {
+    "hotkey": "F3",  # 从 F2 迁移到 F3
+}
 
 
 def load_config():
@@ -109,9 +158,18 @@ def load_config():
         if os.path.exists(CONFIG_FILE):
             with open(CONFIG_FILE, "r", encoding="utf-8") as f:
                 cfg = json.load(f)
+            changed = False
             for k, v in DEFAULT_CONFIG.items():
                 if k not in cfg:
                     cfg[k] = v
+                    changed = True
+            # 强制更新已迁移的默认值
+            for k, new_default in _MIGRATED_DEFAULTS.items():
+                if k in cfg and cfg[k] == "F2":
+                    cfg[k] = new_default
+                    changed = True
+            if changed:
+                save_config(cfg)
             return cfg
     except Exception:
         pass

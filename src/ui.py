@@ -7,6 +7,7 @@ from tkinter import ttk
 import os
 import sys
 import subprocess
+import re
 import socket
 import threading
 
@@ -17,7 +18,7 @@ from config import (
     MONO_FONT, MONO_FONT_BOLD,
     C, VERSION, COPYRIGHT, CONTACT, ABOUT_LINKS,
     COMMON_EXTENSIONS, DEFAULT_CONFIG,
-    load_config, save_config,
+    load_config, save_config, read_changelog,
 )
 from logging_utils import init_logging, log_info, log_error
 from utils import generate_name, copy_to_clipboard, open_file, get_icon_path
@@ -26,9 +27,10 @@ from tray import TrayIcon
 
 
 class RandomNameApp:
-    def __init__(self, lock_sock=None):
+    def __init__(self, lock_sock=None, mutex_handle=None):
         self.config = load_config()
         self._lock_sock = lock_sock
+        self._mutex_handle = mutex_handle
 
         if self.config.get("logging_enabled", False):
             init_logging()
@@ -397,7 +399,7 @@ class RandomNameApp:
             font=UI_FONT, width=14, anchor=tk.W,
         ).pack(side=tk.LEFT)
 
-        self.hotkey_var = tk.StringVar(value=self.config.get("hotkey", "F2"))
+        self.hotkey_var = tk.StringVar(value=self.config.get("hotkey", "F3"))
         self.hotkey_entry = RoundedEntry(hk_row, textvariable=self.hotkey_var, width=16)
         self.hotkey_entry.pack(side=tk.LEFT, padx=(0, 6))
         self.hotkey_entry.bind("<KeyPress>", self.on_hotkey_input)
@@ -689,8 +691,68 @@ class RandomNameApp:
                 self.tray.notify("已复制", f"邮箱: {CONTACT}", timeout=2)
             except Exception:
                 pass
+        elif url.endswith("CHANGELOG.md"):
+            self._show_changelog_dialog()
         else:
             webbrowser.open(url)
+
+    def _show_changelog_dialog(self):
+        """弹出更新日志窗口"""
+        dialog = tk.Toplevel(self.root)
+        dialog.title("更新日志")
+        dialog.geometry("560x420")
+        dialog.resizable(True, True)
+        dialog.configure(bg=C["window_bg"])
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        # 图标
+        icon_path = get_icon_path()
+        if icon_path and os.path.exists(icon_path):
+            try:
+                dialog.iconbitmap(default=icon_path)
+            except Exception:
+                pass
+
+        # 居中
+        dialog.update_idletasks()
+        dw = dialog.winfo_width()
+        dh = dialog.winfo_height()
+        sw = dialog.winfo_screenwidth()
+        sh = dialog.winfo_screenheight()
+        x = (sw - dw) // 2
+        y = (sh - dh) // 2
+        dialog.geometry(f"+{x}+{y}")
+
+        # 文本区域 + 滚动条
+        text_frame = tk.Frame(dialog, bg=C["window_bg"])
+        text_frame.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
+
+        text_widget = tk.Text(
+            text_frame, wrap=tk.WORD,
+            bg=C["window_bg"], fg=C["section_fg"],
+            font=UI_FONT,
+            relief=tk.FLAT,
+            padx=8, pady=8,
+        )
+        scrollbar = tk.Scrollbar(text_frame, command=text_widget.yview)
+        text_widget.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        text_widget.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        # 加载并插入内容
+        content = read_changelog()
+        text_widget.insert("1.0", content)
+        text_widget.configure(state=tk.DISABLED)
+
+        # 底部关闭按钮
+        btn_row = tk.Frame(dialog, bg=C["window_bg"])
+        btn_row.pack(fill=tk.X, padx=12, pady=(0, 12))
+        RoundedButton(
+            btn_row, text="关闭", command=dialog.destroy,
+            bg=C["btn_primary"], fg=C["btn_text"],
+            font=UI_FONT, padx=20, pady=5,
+        ).pack(side=tk.RIGHT)
 
     def _copy_contact(self):
         """复制联系方式到剪贴板"""
@@ -699,7 +761,7 @@ class RandomNameApp:
 
     # ── 全局热键 ────────────────────────────────────────────
     def bind_hotkey(self):
-        hotkey = self.config.get("hotkey", "F2")
+        hotkey = self.config.get("hotkey", "F3")
         event_str = self._hotkey_to_tk_event(hotkey)
         if event_str:
             if hasattr(self, '_last_hotkey_event') and self._last_hotkey_event:
@@ -719,72 +781,107 @@ class RandomNameApp:
                 pass
         self._hotkey_listener = None
 
+        hotkey_str = hotkey_str.strip()
+        print(f"[INFO] Registering global hotkey: {hotkey_str}")
+
+        # 优先尝试 keyboard 库（无需管理员权限，更稳定）
         try:
-            from pynput import keyboard
+            import keyboard
+            # 先清除之前的热键
+            try:
+                keyboard.remove_hotkey(self._keyboard_hotkey_id)
+            except Exception:
+                pass
+            self._keyboard_hotkey_id = keyboard.add_hotkey(
+                hotkey_str.lower().replace(" ", ""),
+                lambda: self.root.after(0, self.do_generate),
+                suppress=False,
+            )
+            print(f"[INFO] Global hotkey registered via keyboard: {hotkey_str}")
+            return
+        except ImportError:
+            print("[INFO] 'keyboard' library not installed, trying pynput...")
+        except Exception as e:
+            print(f"[WARN] keyboard hotkey failed: {e}, trying pynput...")
+
+        # 备用方案：pynput
+        try:
+            from pynput import keyboard as pynput_kb
         except ImportError:
             print("[WARN] pynput not installed, hotkey only works when window focused")
             return
+        except Exception as e:
+            print(f"[WARN] pynput init failed: {e}")
+            return
 
-        hotkey_str = hotkey_str.strip()
-        parts = hotkey_str.upper().split("+")
-        key_name = parts[-1].strip()
-        modifiers_needed = set()
-        modifier_map = {
-            "CTRL": keyboard.Key.ctrl, "CONTROL": keyboard.Key.ctrl,
-            "ALT": keyboard.Key.alt, "SHIFT": keyboard.Key.shift,
-            "CMD": keyboard.Key.cmd, "COMMAND": keyboard.Key.cmd,
-            "META": keyboard.Key.cmd, "WIN": keyboard.Key.cmd,
-        }
-        for p in parts[:-1]:
-            mapped = modifier_map.get(p.strip())
-            if mapped:
-                modifiers_needed.add(mapped)
+        try:
+            parts = hotkey_str.upper().split("+")
+            key_name = parts[-1].strip()
+            modifiers_needed = set()
+            modifier_map = {
+                "CTRL": pynput_kb.Key.ctrl, "CONTROL": pynput_kb.Key.ctrl,
+                "ALT": pynput_kb.Key.alt, "SHIFT": pynput_kb.Key.shift,
+                "CMD": pynput_kb.Key.cmd, "COMMAND": pynput_kb.Key.cmd,
+                "META": pynput_kb.Key.cmd, "WIN": pynput_kb.Key.cmd,
+            }
+            for p in parts[:-1]:
+                mapped = modifier_map.get(p.strip())
+                if mapped:
+                    modifiers_needed.add(mapped)
 
-        special_keys = {
-            f"F{i}": getattr(keyboard.Key, f"f{i}", None) for i in range(1, 13)
-        }
-        special_keys.update({
-            "ESC": keyboard.Key.esc, "ESCAPE": keyboard.Key.esc,
-            "TAB": keyboard.Key.tab, "SPACE": keyboard.Key.space,
-            "ENTER": keyboard.Key.enter, "RETURN": keyboard.Key.enter,
-            "BACKSPACE": keyboard.Key.backspace,
-            "DELETE": keyboard.Key.delete, "DEL": keyboard.Key.delete,
-            "INSERT": keyboard.Key.insert, "INS": keyboard.Key.insert,
-            "HOME": keyboard.Key.home, "END": keyboard.Key.end,
-            "PAGEUP": keyboard.Key.page_up, "PAGEDOWN": keyboard.Key.page_down,
-            "UP": keyboard.Key.up, "DOWN": keyboard.Key.down,
-            "LEFT": keyboard.Key.left, "RIGHT": keyboard.Key.right,
-            "CAPSLOCK": keyboard.Key.caps_lock,
-        })
-        target_key = special_keys.get(key_name)
-        if target_key is None:
-            target_key = key_name.lower()
+            # 使用正则精确匹配 F1-F12（避免 F12 误匹配为 F1）
+            if re.match(r'^F([1-9]|1[0-2])$', key_name):
+                target_key = getattr(pynput_kb.Key, f"f{key_name[1:]}", None)
+            else:
+                special_keys = {
+                    "ESC": pynput_kb.Key.esc, "ESCAPE": pynput_kb.Key.esc,
+                    "TAB": pynput_kb.Key.tab, "SPACE": pynput_kb.Key.space,
+                    "ENTER": pynput_kb.Key.enter, "RETURN": pynput_kb.Key.enter,
+                    "BACKSPACE": pynput_kb.Key.backspace,
+                    "DELETE": pynput_kb.Key.delete, "DEL": pynput_kb.Key.delete,
+                    "INSERT": pynput_kb.Key.insert, "INS": pynput_kb.Key.insert,
+                    "HOME": pynput_kb.Key.home, "END": pynput_kb.Key.end,
+                    "PAGEUP": pynput_kb.Key.page_up, "PAGEDOWN": pynput_kb.Key.page_down,
+                    "UP": pynput_kb.Key.up, "DOWN": pynput_kb.Key.down,
+                    "LEFT": pynput_kb.Key.left, "RIGHT": pynput_kb.Key.right,
+                    "CAPSLOCK": pynput_kb.Key.caps_lock,
+                }
+                target_key = special_keys.get(key_name)
+                if target_key is None:
+                    # 普通字母/数字键
+                    from pynput.keyboard import KeyCode
+                    target_key = KeyCode.from_char(key_name.lower())
+                    if target_key is None:
+                        target_key = key_name.lower()
 
-        self._pressed_modifiers = set()
+            self._pressed_modifiers = set()
 
-        def on_press(key):
-            if key in modifiers_needed:
-                self._pressed_modifiers.add(key)
-            if key == target_key:
-                if self._pressed_modifiers == modifiers_needed:
-                    if not getattr(self, "_hotkey_capturing", False):
-                        self.root.after(0, self.do_generate)
+            def on_press(key):
+                if key in modifiers_needed:
+                    self._pressed_modifiers.add(key)
+                if key == target_key:
+                    if self._pressed_modifiers == modifiers_needed:
+                        if not getattr(self, "_hotkey_capturing", False):
+                            self.root.after(0, self.do_generate)
 
-        def on_release(key):
-            if key in self._pressed_modifiers:
-                self._pressed_modifiers.discard(key)
+            def on_release(key):
+                if key in self._pressed_modifiers:
+                    self._pressed_modifiers.discard(key)
 
-        listener = keyboard.Listener(on_press=on_press, on_release=on_release)
-        listener.daemon = True
-        listener.start()
-        self._hotkey_listener = listener
-        print(f"[INFO] Global hotkey registered: {hotkey_str}")
+            listener = pynput_kb.Listener(on_press=on_press, on_release=on_release)
+            listener.daemon = True
+            listener.start()
+            self._hotkey_listener = listener
+            print(f"[INFO] Global hotkey registered via pynput: {hotkey_str}")
+        except Exception as e:
+            print(f"[ERROR] Failed to register global hotkey: {e}")
 
     def _hotkey_to_tk_event(self, key_str):
+        """将快捷键字符串转换为 Tkinter 事件绑定格式"""
         key_str = key_str.strip()
         parts = key_str.upper().split("+")
         modifiers = []
-        key = parts[-1]
+        key = parts[-1].strip()
 
         modifier_map = {
             "CTRL": "Control", "CONTROL": "Control",
@@ -793,26 +890,29 @@ class RandomNameApp:
             "META": "Meta", "WIN": "Meta",
         }
         for p in parts[:-1]:
-            mapped = modifier_map.get(p.strip(), p.strip())
+            mapped = modifier_map.get(p.strip(), p.strip().capitalize())
             modifiers.append(mapped)
 
-        key_map = {f"F{i}": f"F{i}" for i in range(1, 13)}
-        key_map.update({
-            "ESC": "Escape", "ESCAPE": "Escape",
-            "TAB": "Tab", "SPACE": "space",
-            "RETURN": "Return", "ENTER": "Return",
-            "BACKSPACE": "BackSpace",
-            "DELETE": "Delete", "DEL": "Delete",
-            "INSERT": "Insert", "INS": "Insert",
-            "HOME": "Home", "END": "End",
-            "PAGEUP": "Prior", "PAGEDOWN": "Next",
-            "UP": "Up", "DOWN": "Down", "LEFT": "Left", "RIGHT": "Right",
-        })
-        key = key_map.get(key.strip(), key.strip().capitalize())
+        # F1-F12 精确匹配（避免 F12 被误匹配为 F1）
+        if re.match(r'^F([1-9]|1[0-2])$', key):
+            tk_key = key
+        else:
+            key_map = {
+                "ESC": "Escape", "ESCAPE": "Escape",
+                "TAB": "Tab", "SPACE": "space",
+                "RETURN": "Return", "ENTER": "Return",
+                "BACKSPACE": "BackSpace",
+                "DELETE": "Delete", "DEL": "Delete",
+                "INSERT": "Insert", "INS": "Insert",
+                "HOME": "Home", "END": "End",
+                "PAGEUP": "Prior", "PAGEDOWN": "Next",
+                "UP": "Up", "DOWN": "Down", "LEFT": "Left", "RIGHT": "Right",
+            }
+            tk_key = key_map.get(key, key.capitalize())
 
         if modifiers:
-            return f"<{'-'.join(modifiers)}-{key}>"
-        return f"<{key}>"
+            return f"<{'-'.join(modifiers)}-{tk_key}>"
+        return f"<{tk_key}>"
 
     def on_hotkey_press(self, event):
         if getattr(self, "_hotkey_capturing", False):
@@ -823,33 +923,54 @@ class RandomNameApp:
         self._hotkey_capturing = True
 
     def on_hotkey_input(self, event):
+        """捕获快捷键输入（用 keyboard 库检测实际按下的修饰键）"""
         if not getattr(self, "_hotkey_capturing", False):
             return
 
         key = event.keysym
+        # 忽略单独的修饰键按下
         if key in ("Control_L", "Control_R", "Alt_L", "Alt_R",
                     "Shift_L", "Shift_R", "Meta_L", "Meta_R", "Command"):
             return
 
         parts = []
-        if event.state & 0x4:
-            parts.append("Ctrl")
-        if event.state & 0x8:
-            if SYSTEM == "Darwin":
-                parts.append("Cmd")
-            else:
+
+        # 用 keyboard 库检测实际按下的修饰键（非阻塞，精确可靠）
+        # 避免使用 event.state，因为 Windows 上功能键(F1-F12)的 state
+        # 会错误地包含 0x20000 位，导致误判为 Alt 被按下
+        try:
+            import keyboard
+            if keyboard.is_pressed('ctrl'):
+                parts.append("Ctrl")
+            if keyboard.is_pressed('shift'):
+                parts.append("Shift")
+            if keyboard.is_pressed('alt'):
                 parts.append("Alt")
-        if event.state & 0x20000:
-            parts.append("Alt")
-        if event.state & 0x1:
-            parts.append("Shift")
-        if key:
-            parts.append(key)
+            # macOS Command 键
+            if SYSTEM == "Darwin" and (keyboard.is_pressed('cmd') or keyboard.is_pressed('command') or keyboard.is_pressed('windows')):
+                parts.append("Cmd")
+        except (ImportError, Exception):
+            # keyboard 不可用时，回退到 event.state
+            # 但只检测 Ctrl 和 Shift（这两个在 Windows 上可靠）
+            state = event.state
+            if state & 0x4:
+                parts.append("Ctrl")
+            if state & 0x1:
+                parts.append("Shift")
 
-        hotkey_str = "+".join(parts) if parts else key
-        self.hotkey_var.set(hotkey_str)
+        # 格式化键名：功能键保持大写，字母转大写
+        if re.match(r'^F([1-9]|1[0-2])$', key, re.IGNORECASE):
+            display_key = key.upper()
+        elif len(key) == 1:
+            display_key = key.upper()
+        else:
+            display_key = key.capitalize()
+
+        parts.append(display_key)
+        hotkey_str = "+".join(parts)
+
         self._hotkey_capturing = False
-
+        self.hotkey_var.set(hotkey_str)
         self.config["hotkey"] = hotkey_str
         save_config(self.config)
         self.bind_hotkey()
@@ -1139,14 +1260,40 @@ class RandomNameApp:
     def restart(self):
         self.save_current_config()
         self.tray.stop()
-        python = sys.executable
-        os.execl(python, python, *sys.argv)
+        # 释放单实例锁，避免新进程启动时冲突
+        if self._lock_sock:
+            try:
+                self._lock_sock.close()
+            except Exception:
+                pass
+        # 释放 Windows Mutex
+        import ctypes
+        if self._mutex_handle:
+            try:
+                ctypes.windll.kernel32.CloseHandle(self._mutex_handle)
+            except Exception:
+                pass
+        # 用 Popen 启动新进程，旧进程随后退出，确保资源完全释放
+        if getattr(sys, 'frozen', False):
+            # 打包后：直接启动 exe 自身
+            subprocess.Popen([sys.executable], close_fds=True)
+        else:
+            # 源码运行
+            subprocess.Popen([sys.executable] + sys.argv, close_fds=True)
+        self.root.destroy()
+        sys.exit(0)
 
     def exit_app(self):
         self.save_current_config()
         if hasattr(self, '_hotkey_listener') and self._hotkey_listener:
             try:
                 self._hotkey_listener.stop()
+            except Exception:
+                pass
+        if hasattr(self, '_keyboard_hotkey_id'):
+            try:
+                import keyboard
+                keyboard.remove_hotkey(self._keyboard_hotkey_id)
             except Exception:
                 pass
         self.tray.stop()

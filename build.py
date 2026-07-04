@@ -5,18 +5,25 @@ Windows 上运行 → 生成 dist/windows/RandomNameGen.exe
 macOS 上运行   → 生成 dist/macos/RandomNameGen
 
 支持 --watch 参数启动文件监控自动编译
+支持 --bump 参数自动递增版本号（patch/minor/major）
 """
 
 import os
 import sys
+import json
 import platform
 import subprocess
 import shutil
 import time
 import argparse
+from datetime import datetime
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
-MAIN_SCRIPT = os.path.join(PROJECT_DIR, "main.py")
+SRC_DIR = os.path.join(PROJECT_DIR, "src")
+MAIN_SCRIPT = os.path.join(SRC_DIR, "main.py")
+ASSETS_DIR = os.path.join(PROJECT_DIR, "assets")
+VERSION_FILE = os.path.join(ASSETS_DIR, "version.json")
+CHANGELOG_FILE = os.path.join(PROJECT_DIR, "CHANGELOG.md")
 
 SYSTEM = platform.system()
 
@@ -36,8 +43,72 @@ BUILD_DIR = os.path.join(PROJECT_DIR, "build", PLATFORM_DIR)
 
 # 需要监控的目录和文件类型
 WATCH_DIRS = [PROJECT_DIR]
-WATCH_EXTS = {".py", ".png", ".ico"}
+WATCH_EXTS = {".py", ".png", ".ico", ".json"}
 WATCH_EXCLUDE = {"build.py", "test_tray_buttons.py"}
+
+
+def get_version():
+    """读取当前版本"""
+    with open(VERSION_FILE, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_version(ver):
+    """保存版本号"""
+    with open(VERSION_FILE, "w", encoding="utf-8") as f:
+        json.dump(ver, f, indent=2)
+
+
+def version_str(ver):
+    """版本号转字符串"""
+    return f"v{ver['major']}.{ver['minor']}.{ver['patch']}"
+
+
+def bump_version(level="patch", message=""):
+    """递增版本号，返回新版本字符串"""
+    ver = get_version()
+    if level == "major":
+        ver["major"] += 1
+        ver["minor"] = 0
+        ver["patch"] = 0
+    elif level == "minor":
+        ver["minor"] += 1
+        ver["patch"] = 0
+    else:  # patch
+        ver["patch"] += 1
+    save_version(ver)
+    new_ver = version_str(ver)
+    print(f"Version bumped to {new_ver}")
+
+    # 追加 CHANGELOG
+    _append_changelog(new_ver, message)
+    return new_ver
+
+
+def _append_changelog(ver, message=""):
+    """追加版本更新日志"""
+    today = datetime.now().strftime("%Y-%m-%d")
+    entry = f"\n## {ver} ({today})\n\n"
+    if message:
+        entry += f"- {message}\n"
+    else:
+        entry += "- 功能更新与问题修复\n"
+
+    if os.path.exists(CHANGELOG_FILE):
+        with open(CHANGELOG_FILE, "r", encoding="utf-8") as f:
+            content = f.read()
+        # 插入到第一个 ## 之后（即标题之后）
+        idx = content.find("\n## ")
+        if idx == -1:
+            content += entry
+        else:
+            content = content[:idx] + entry + content[idx:]
+    else:
+        content = f"# 更新日志\n\n记录 Random Name Generator 每个版本的修改内容。\n{entry}"
+
+    with open(CHANGELOG_FILE, "w", encoding="utf-8") as f:
+        f.write(content)
+    print(f"CHANGELOG updated: {CHANGELOG_FILE}")
 
 
 def clean():
@@ -74,8 +145,8 @@ def build():
 
     clean()
 
-    # 收集所有 .py 模块作为 hidden-import
-    py_files = [f for f in os.listdir(PROJECT_DIR) if f.endswith(".py") and f != "build.py"]
+    # 收集 src/ 下所有 .py 模块作为 hidden-import
+    py_files = [f for f in os.listdir(SRC_DIR) if f.endswith(".py")]
     hidden_imports = []
     for f in py_files:
         mod_name = f[:-3]
@@ -89,24 +160,29 @@ def build():
         "--distpath", DIST_DIR,
         "--workpath", BUILD_DIR,
         "--specpath", PROJECT_DIR,
+        "--paths", SRC_DIR,
         "--clean",
         "--noconfirm",
     ] + hidden_imports
 
     # 图标
-    icon_path = os.path.join(PROJECT_DIR, "icon.ico")
+    icon_path = os.path.join(ASSETS_DIR, "icon.ico")
     if SYSTEM == "Windows" and os.path.exists(icon_path):
         cmd.extend(["--icon", icon_path])
     elif SYSTEM == "Darwin":
-        icon_png = os.path.join(PROJECT_DIR, "icon.png")
+        icon_png = os.path.join(ASSETS_DIR, "icon.png")
         if os.path.exists(icon_png):
             cmd.extend(["--icon", icon_png])
 
-    # 添加额外文件
-    for extra in ["icon.ico", "icon.png"]:
-        extra_path = os.path.join(PROJECT_DIR, extra)
+    # 添加额外文件（打包后保持 assets/ 子目录结构）
+    for extra in ["icon.ico", "icon.png", "version.json"]:
+        extra_path = os.path.join(ASSETS_DIR, extra)
         if os.path.exists(extra_path):
-            cmd.extend(["--add-data", f"{extra_path}{os.pathsep}."])
+            cmd.extend(["--add-data", f"{extra_path}{os.pathsep}assets"])
+
+    # CHANGELOG.md（项目根目录）
+    if os.path.exists(CHANGELOG_FILE):
+        cmd.extend(["--add-data", f"{CHANGELOG_FILE}{os.pathsep}."])
 
     cmd.append(MAIN_SCRIPT)
 
@@ -198,9 +274,18 @@ def watch_and_build():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Build RandomNameGen")
     parser.add_argument("--watch", "-w", action="store_true", help="Watch for file changes and auto-rebuild")
+    parser.add_argument("--bump", "-b", nargs="?", const="patch", choices=["patch", "minor", "major"],
+                        help="Bump version before building (patch/minor/major, default: patch)")
+    parser.add_argument("--message", "-m", type=str, default="", help="CHANGELOG message for this version")
     args = parser.parse_args()
 
     install_deps()
+
+    # 版本递增
+    ver_str = version_str(get_version())
+    if args.bump:
+        ver_str = bump_version(args.bump, args.message)
+    print(f"\n=== Building {ver_str} for {SYSTEM} ===")
 
     if args.watch:
         print("[BUILD] Initial build...")
