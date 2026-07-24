@@ -18,22 +18,26 @@ class TrayIcon:
 
     def _create_icon_image(self):
         try:
-            from PIL import Image, ImageDraw
+            from PIL import Image
         except ImportError:
             return None
 
-        size = 64
-        image = Image.new('RGBA', (size, size), (0, 0, 0, 0))
-        dc = ImageDraw.Draw(image)
-        dc.rounded_rectangle([2, 2, 61, 61], radius=14, fill="#89b4fa")
-        dot_positions = [
-            (20, 20), (44, 20),
-            (32, 32),
-            (20, 44), (44, 44),
-        ]
-        for x, y in dot_positions:
-            dc.ellipse([x - 5, y - 5, x + 5, y + 5], fill="#1e1e2e")
-        return image
+        # 加载 icon.png（兼容 PyInstaller 打包和开发环境）
+        import os, sys as _sys
+        if getattr(_sys, 'frozen', False):
+            root = _sys._MEIPASS
+        else:
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+        icon_path = os.path.join(root, "assets", "icon.png")
+        try:
+            image = Image.open(icon_path).convert("RGBA")
+            # pystray 需要合适尺寸的图标
+            image = image.resize((64, 64), Image.LANCZOS)
+            return image
+        except Exception:
+            # fallback：加载失败时返回 None，托盘图标不会显示
+            return None
 
     def _create_icon(self):
         try:
