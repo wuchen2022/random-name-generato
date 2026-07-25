@@ -2,6 +2,13 @@
 
 一个轻量级跨平台系统托盘工具，快速生成随机的文件或文件夹名称。
 
+## 项目地址
+
+| 平台 | 仓库地址 |
+|------|----------|
+| GitHub | [https://github.com/wuchen2022/random-name-generato](https://github.com/wuchen2022/random-name-generato) |
+| Gitee | [https://gitee.com/wu-chen-2023/random-name-generator](https://gitee.com/wu-chen-2023/random-name-generator) |
+
 ## 功能特性
 
 - 🎲 **文件名称生成**：格式 `{YYYYMMDDHHMMSS}_{random}.{ext}`
@@ -120,6 +127,19 @@ python build.py --watch
 3. 在 Actions → Artifacts 中下载各平台可执行文件
 
 也可以手动触发：GitHub 仓库 → Actions → Build for All Platforms → Run workflow。
+
+#### 同时推送 GitHub + Gitee
+
+```bash
+# 添加 Gitee 远程仓库
+git remote add gitee https://gitee.com/wu-chen-2023/random-name-generator.git
+
+# 推送所有远程
+git push origin main     # GitHub
+git push gitee main      # Gitee
+```
+
+> **GitHub Token 配置**：推送 `.github/workflows` 需要 Token 具备 `workflow` 权限，在 [GitHub Settings → Tokens](https://github.com/settings/tokens) 中启用。
 
 ## 配置
 
